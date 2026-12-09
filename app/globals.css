@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --radius: 0.75rem;
+  --background: #ffffff;
+  --foreground: #0b1f35;
+  --card: #ffffff;
+  --card-foreground: #0b1f35;
+  --primary: #5546ff;
+  --primary-foreground: #ffffff;
+  --secondary: #f6f8fb;
+  --muted: #f6f8fb;
+  --muted-foreground: #5b6b82;
+  --accent: #ecebff;
+  --accent-foreground: #4a3cf0;
+  --destructive: #c42634;
+  --border: #e3e8ef;
+  --input: #8796ab;
+  --ring: #5546ff;
+  --success: #047857;
+  --warning: #a04a07;
+  --terminal: #0b1424;
+  --terminal-foreground: #dfe7f3;
+}
+
+.dark {
+  --background: #0a1120;
+  --foreground: #eef2f8;
+  --card: #111a2e;
+  --card-foreground: #eef2f8;
+  --primary: #6b5cff;
+  --primary-foreground: #ffffff;
+  --secondary: #0f172a;
+  --muted: #0f172a;
+  --muted-foreground: #94a3b8;
+  --accent: #211d4d;
+  --accent-foreground: #a99fff;
+  --destructive: #f2707a;
+  --border: #22304a;
+  --input: #5b6c8a;
+  --ring: #a99fff;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --terminal: #070d19;
+  --terminal-foreground: #dfe7f3;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-terminal: var(--terminal);
+  --color-terminal-foreground: var(--terminal-foreground);
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --shadow-sm: 0 1px 2px rgba(11, 31, 53, 0.06), 0 1px 3px rgba(11, 31, 53, 0.08);
+  --shadow-lg: 0 18px 40px rgba(20, 24, 63, 0.14), 0 4px 10px rgba(20, 24, 63, 0.06);
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-feature-settings: "cv11", "ss01";
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -140,9 +140,12 @@ export function Shell() {
       if (status === 401) setConnection(null);
     } finally {
       setRunning(false);
-      requestAnimationFrame(() => inputRef.current?.focus());
     }
   };
+
+  useEffect(() => {
+    if (!running && connection) inputRef.current?.focus();
+  }, [running, connection]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
@@ -280,10 +283,11 @@ export function Shell() {
                 autoCapitalize="off"
                 autoComplete="off"
                 autoCorrect="off"
-                disabled={running}
+                readOnly={running}
+                aria-busy={running}
                 aria-label="Shell command"
                 placeholder={entries.length <= 1 ? "db.collection.find({})" : undefined}
-                className="min-h-[21px] w-full resize-none bg-transparent text-terminal-foreground outline-none placeholder:text-muted-foreground/60 disabled:opacity-70"
+                className="min-h-[21px] w-full resize-none bg-transparent text-terminal-foreground outline-none placeholder:text-muted-foreground/60 read-only:opacity-70"
               />
             </form>
           </div>

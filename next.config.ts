@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
-  serverExternalPackages: ["mongodb", "mongodb-query-parser", "mongodb-connection-string-url"],
+  serverExternalPackages: ["mongodb", "mongodb-query-parser"],
   async headers() {
     return [
       {

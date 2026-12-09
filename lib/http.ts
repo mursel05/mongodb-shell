@@ -1,7 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_TTL_SECONDS } from "./session-cookie";
 
-export const SESSION_COOKIE = "msh_sid";
 const MAX_BODY_BYTES = 256 * 1024;
 
 export class HttpError extends Error {
@@ -43,18 +41,4 @@ export function errorResponse(err: unknown): NextResponse {
   if (err instanceof HttpError) return json({ error: err.message }, err.status);
   console.error(err);
   return json({ error: "Internal error" }, 500);
-}
-
-export function setSessionCookie(res: NextResponse, id: string): void {
-  res.cookies.set(SESSION_COOKIE, id, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/api",
-    maxAge: SESSION_TTL_SECONDS,
-  });
-}
-
-export function clearSessionCookie(res: NextResponse): void {
-  res.cookies.set(SESSION_COOKIE, "", { httpOnly: true, path: "/api", maxAge: 0 });
 }

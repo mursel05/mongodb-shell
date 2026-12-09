@@ -24,6 +24,10 @@ const DB_NAME = /^[^\s/\\."$*<>:|?]{1,63}$/;
 const IDENT_CHAR = /[A-Za-z0-9_$\-]/;
 const REGEX_PRECEDERS = new Set(["(", ",", ":", "[", "{", "=", "!", "&", "|", "?", ";"]);
 
+export function isValidDbName(name: string): boolean {
+  return DB_NAME.test(name);
+}
+
 export function parseCommand(rawInput: string): Command {
   if (rawInput.length > MAX_INPUT) throw new ParseError("Command is too long");
   const input = rawInput.trim().replace(/;+\s*$/, "").trim();

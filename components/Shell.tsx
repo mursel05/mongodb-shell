@@ -68,6 +68,17 @@ export function Shell() {
 
   useEffect(() => {
     history.current = loadHistory();
+    const controller = new AbortController();
+    fetch("/api/session", { credentials: "same-origin", signal: controller.signal })
+      .then((res) => res.json() as Promise<{ connected: boolean } & Partial<Connection>>)
+      .then((data) => {
+        if (!data.connected || !data.display || !data.db || !data.serverVersion) return;
+        setConnection({ db: data.db, display: data.display, serverVersion: data.serverVersion });
+        setDb(data.db);
+        setEntries([{ id: nextId.current++, kind: "system", text: `Reconnected to ${data.display}\nMongoDB ${data.serverVersion} · type "help" for commands` }]);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
   }, []);
 
   useLayoutEffect(() => {

@@ -1,7 +1,6 @@
-import type { AbstractCursor, AggregationCursor, Collection, Db, Document, FindCursor } from "mongodb";
+import type { Collection, Db, Document, FindCursor, MongoClient } from "mongodb";
 import { formatValue } from "./format";
 import { parseCommand, ParseError, type Call } from "./parse";
-import type { Session } from "./sessions";
 
 const BATCH_SIZE = 20;
 const TO_ARRAY_LIMIT = 1_000;
@@ -87,139 +86,152 @@ function limitOutput(text: string): string {
   return `${text.slice(0, MAX_OUTPUT_CHARS)}\n… output truncated (${text.length.toLocaleString()} chars). Narrow the query with a projection or limit().`;
 }
 
-async function nextBatch(session: Session, cursor: AbstractCursor): Promise<string> {
-  const docs: unknown[] = [];
-  while (docs.length < BATCH_SIZE && (await cursor.hasNext())) docs.push(await cursor.next());
-  const more = !cursor.closed && (await cursor.hasNext());
-  if (more) {
-    session.cursor = cursor;
+export type MoreSpec =
+  | { t: "find"; c: string; f: Document; o: Document; skip: number; limit: number; off: number }
+  | { t: "agg"; c: string; p: Document[]; o: Document; off: number };
+
+export interface ShellContext {
+  client: MongoClient;
+  db: string;
+  serverVersion: string;
+  more: MoreSpec | null;
+}
+
+async function page(ctx: ShellContext, spec: MoreSpec): Promise<string> {
+  const coll = ctx.client.db(ctx.db).collection(spec.c);
+  let docs: unknown[];
+  let next: MoreSpec | null = null;
+
+  if (spec.t === "find") {
+    const remaining = spec.limit > 0 ? spec.limit - spec.off : Number.POSITIVE_INFINITY;
+    const take = Math.min(BATCH_SIZE, remaining);
+    if (take <= 0) {
+      ctx.more = null;
+      return "no more results";
+    }
+    docs = await coll.find(spec.f, withTime({ ...spec.o, skip: spec.skip + spec.off, limit: take + 1 })).toArray();
+    if (docs.length > take && remaining > take) next = { ...spec, off: spec.off + take };
+    docs = docs.slice(0, take);
   } else {
-    session.cursor = null;
-    await cursor.close();
+    const last = spec.p[spec.p.length - 1];
+    const writes = last && ("$out" in last || "$merge" in last);
+    const pipeline = writes ? spec.p : [...spec.p, { $skip: spec.off }, { $limit: BATCH_SIZE + 1 }];
+    docs = await coll.aggregate(pipeline, withTime(spec.o)).toArray();
+    if (!writes && docs.length > BATCH_SIZE) next = { ...spec, off: spec.off + BATCH_SIZE };
+    docs = docs.slice(0, BATCH_SIZE);
   }
-  if (docs.length === 0) return more ? "" : "no more results";
-  return formatValue(docs) + (more ? `\nType "it" for more` : "");
+
+  ctx.more = next;
+  if (docs.length === 0) return spec.off === 0 ? "" : "no more results";
+  return formatValue(docs) + (next ? `\nType "it" for more` : "");
 }
 
-async function drainToArray(cursor: AbstractCursor): Promise<string> {
-  const docs: unknown[] = [];
-  while (docs.length < TO_ARRAY_LIMIT && (await cursor.hasNext())) docs.push(await cursor.next());
-  const truncated = await cursor.hasNext();
-  await cursor.close();
-  return formatValue(docs) + (truncated ? `\n… stopped at ${TO_ARRAY_LIMIT} documents. Use limit() to page through results.` : "");
-}
-
-async function replaceCursor(session: Session) {
-  if (session.cursor) {
-    await session.cursor.close().catch(() => undefined);
-    session.cursor = null;
-  }
-}
-
-async function runFind(session: Session, coll: Collection, call: Call, chain: Call[]): Promise<string> {
+async function runFind(ctx: ShellContext, coll: Collection, call: Call, chain: Call[]): Promise<string> {
   const [filterArg, projectionArg, optionsArg] = call.args;
   const filter = optionalDoc(filterArg, "filter");
   const projection = doc(projectionArg, "projection", true);
-  const options = optionalDoc(optionsArg, "options");
-  let cursor: FindCursor = coll.find(filter, withTime({ ...options, ...(projection ? { projection } : {}) }));
-  let skip = 0;
-  let limit = 0;
+  const options: Document = { ...optionalDoc(optionsArg, "options"), ...(projection ? { projection } : {}) };
+  let skip = typeof options.skip === "number" ? options.skip : 0;
+  let limit = typeof options.limit === "number" ? Math.abs(options.limit) : 0;
+  delete options.skip;
+  delete options.limit;
+
+  const build = (): FindCursor => coll.find(filter, withTime({ ...options, ...(skip ? { skip } : {}), ...(limit ? { limit } : {}) }));
 
   for (let i = 0; i < chain.length; i++) {
     const { method, args } = chain[i];
     const isLast = i === chain.length - 1;
     switch (method) {
       case "sort":
-        cursor = cursor.sort(requiredDoc(args[0], "sort"));
+        options.sort = requiredDoc(args[0], "sort");
         break;
       case "limit":
-        limit = num(args[0], "limit");
-        cursor = cursor.limit(limit);
+        limit = Math.abs(num(args[0], "limit"));
         break;
       case "skip":
         skip = num(args[0], "skip");
-        cursor = cursor.skip(skip);
         break;
       case "project":
       case "projection":
-        cursor = cursor.project(requiredDoc(args[0], "projection"));
+        options.projection = requiredDoc(args[0], "projection");
         break;
       case "hint":
-        cursor = cursor.hint(typeof args[0] === "string" ? args[0] : requiredDoc(args[0], "hint"));
+        options.hint = typeof args[0] === "string" ? args[0] : requiredDoc(args[0], "hint");
         break;
       case "collation":
-        cursor = cursor.collation(requiredDoc(args[0], "collation") as never);
+        options.collation = requiredDoc(args[0], "collation");
         break;
       case "comment":
-        cursor = cursor.comment(str(args[0], "comment"));
+        options.comment = str(args[0], "comment");
         break;
       case "maxTimeMS":
-        cursor = cursor.maxTimeMS(Math.min(num(args[0], "maxTimeMS"), MAX_TIME_MS));
+        options.maxTimeMS = Math.min(num(args[0], "maxTimeMS"), MAX_TIME_MS);
         break;
       case "batchSize":
       case "pretty":
         break;
-      case "toArray":
+      case "toArray": {
         if (!isLast) throw new UsageError("toArray() must be the last call");
-        return drainToArray(cursor);
+        const cap = limit ? Math.min(limit, TO_ARRAY_LIMIT + 1) : TO_ARRAY_LIMIT + 1;
+        const docs = await coll.find(filter, withTime({ ...options, ...(skip ? { skip } : {}), limit: cap })).toArray();
+        const truncated = docs.length > TO_ARRAY_LIMIT;
+        return formatValue(docs.slice(0, TO_ARRAY_LIMIT)) + (truncated ? `\n… stopped at ${TO_ARRAY_LIMIT} documents. Use skip() and limit() to page.` : "");
+      }
       case "count":
       case "size":
       case "itcount": {
         if (!isLast) throw new UsageError(`${method}() must be the last call`);
-        await cursor.close();
         const applySkipLimit = method !== "count" || args[0] === true;
         const count = await coll.countDocuments(filter, {
           maxTimeMS: MAX_TIME_MS,
+          ...(options.hint ? { hint: options.hint } : {}),
           ...(applySkipLimit && skip ? { skip } : {}),
-          ...(applySkipLimit && limit ? { limit: Math.abs(limit) } : {}),
+          ...(applySkipLimit && limit ? { limit } : {}),
         });
         return String(count);
       }
       case "explain": {
         if (!isLast) throw new UsageError("explain() must be the last call");
         const verbosity = typeof args[0] === "string" ? args[0] : "queryPlanner";
-        return formatValue(await cursor.explain(verbosity as never));
+        return formatValue(await build().explain(verbosity as never));
       }
       default:
-        await cursor.close();
         throw new UsageError(`Unsupported cursor method "${method}()"`);
     }
   }
 
-  return nextBatch(session, cursor);
+  return page(ctx, { t: "find", c: coll.collectionName, f: filter, o: options, skip, limit, off: 0 });
 }
 
-async function runAggregate(session: Session, coll: Collection, call: Call, chain: Call[]): Promise<string> {
+async function runAggregate(ctx: ShellContext, coll: Collection, call: Call, chain: Call[]): Promise<string> {
   const [first, second] = call.args;
   const pipeline = Array.isArray(first) ? docArray(first, "pipeline", 200) : docArray(call.args, "pipeline", 200);
   const options = Array.isArray(first) ? optionalDoc(second, "options") : {};
-  const cursor: AggregationCursor = coll.aggregate(pipeline, withTime(options));
 
   for (let i = 0; i < chain.length; i++) {
     const { method, args } = chain[i];
     const isLast = i === chain.length - 1;
     if (method === "pretty" || method === "batchSize") continue;
-    if (method === "toArray" && isLast) return drainToArray(cursor);
+    if (method === "toArray" && isLast) {
+      const docs = await coll.aggregate(pipeline, withTime(options)).limit(TO_ARRAY_LIMIT + 1).toArray();
+      const truncated = docs.length > TO_ARRAY_LIMIT;
+      return formatValue(docs.slice(0, TO_ARRAY_LIMIT)) + (truncated ? `\n… stopped at ${TO_ARRAY_LIMIT} documents. Add $skip/$limit stages to page.` : "");
+    }
     if (method === "explain" && isLast) {
-      return formatValue(await cursor.explain((typeof args[0] === "string" ? args[0] : "queryPlanner") as never));
+      const verbosity = typeof args[0] === "string" ? args[0] : "queryPlanner";
+      return formatValue(await coll.aggregate(pipeline, withTime(options)).explain(verbosity as never));
     }
     if (method === "itcount" && isLast) {
-      let n = 0;
-      while (n < 100_000 && (await cursor.hasNext())) {
-        await cursor.next();
-        n++;
-      }
-      await cursor.close();
-      return String(n);
+      const [res] = await coll.aggregate([...pipeline, { $count: "n" }], withTime(options)).toArray();
+      return String(res?.n ?? 0);
     }
-    await cursor.close();
     throw new UsageError(`Unsupported aggregation cursor method "${method}()"`);
   }
 
-  return nextBatch(session, cursor);
+  return page(ctx, { t: "agg", c: coll.collectionName, p: pipeline, o: options, off: 0 });
 }
 
-async function runCollection(session: Session, database: Db, name: string, call: Call, chain: Call[]): Promise<string> {
+async function runCollection(ctx: ShellContext, database: Db, name: string, call: Call, chain: Call[]): Promise<string> {
   const coll = database.collection(name);
   const a = call.args;
   const noChain = () => {
@@ -230,11 +242,11 @@ async function runCollection(session: Session, database: Db, name: string, call:
 
   switch (call.method) {
     case "find":
-      await replaceCursor(session);
-      return runFind(session, coll, call, chain);
+      ctx.more = null;
+      return runFind(ctx, coll, call, chain);
     case "aggregate":
-      await replaceCursor(session);
-      return runAggregate(session, coll, call, chain);
+      ctx.more = null;
+      return runAggregate(ctx, coll, call, chain);
   }
 
   noChain();
@@ -305,13 +317,13 @@ async function runCollection(session: Session, database: Db, name: string, call:
   }
 }
 
-async function runDb(session: Session, database: Db, call: Call): Promise<string> {
+async function runDb(ctx: ShellContext, database: Db, call: Call): Promise<string> {
   const a = call.args;
   switch (call.method) {
     case "getName":
       return database.databaseName;
     case "version":
-      return session.serverVersion;
+      return ctx.serverVersion;
     case "getCollectionNames": {
       const names = (await database.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name).sort();
       return formatValue(names);
@@ -329,9 +341,9 @@ async function runDb(session: Session, database: Db, call: Call): Promise<string
     case "runCommand":
       return formatValue(await database.command(typeof a[0] === "string" ? { [a[0]]: 1 } : requiredDoc(a[0], "command"), { timeoutMS: MAX_TIME_MS }));
     case "adminCommand":
-      return formatValue(await session.client.db("admin").command(typeof a[0] === "string" ? { [a[0]]: 1 } : requiredDoc(a[0], "command"), { timeoutMS: MAX_TIME_MS }));
+      return formatValue(await ctx.client.db("admin").command(typeof a[0] === "string" ? { [a[0]]: 1 } : requiredDoc(a[0], "command"), { timeoutMS: MAX_TIME_MS }));
     case "serverStatus":
-      return formatValue(await session.client.db("admin").command({ serverStatus: 1 }, { timeoutMS: MAX_TIME_MS }));
+      return formatValue(await ctx.client.db("admin").command({ serverStatus: 1 }, { timeoutMS: MAX_TIME_MS }));
     default:
       throw new UsageError(`Unsupported database method "db.${call.method}()". Type "help" for the list`);
   }
@@ -348,10 +360,10 @@ function describeError(err: unknown): string {
   return `Error: ${String(err)}`;
 }
 
-export async function execute(session: Session, input: string): Promise<ExecResult> {
+export async function execute(ctx: ShellContext, input: string): Promise<ExecResult> {
   try {
     const command = parseCommand(input);
-    const database = session.client.db(session.db);
+    const database = ctx.client.db(ctx.db);
     let output: string;
 
     switch (command.kind) {
@@ -359,18 +371,18 @@ export async function execute(session: Session, input: string): Promise<ExecResu
         output = HELP;
         break;
       case "currentDb":
-        output = session.db;
+        output = ctx.db;
         break;
       case "use":
-        await replaceCursor(session);
-        session.db = command.db;
+        ctx.more = null;
+        ctx.db = command.db;
         output = `switched to db ${command.db}`;
         break;
       case "it":
-        output = session.cursor ? await nextBatch(session, session.cursor) : "no cursor";
+        output = ctx.more ? await page(ctx, ctx.more) : "no cursor";
         break;
       case "showDbs": {
-        const { databases } = await session.client.db("admin").admin().listDatabases({ nameOnly: false });
+        const { databases } = await ctx.client.db("admin").admin().listDatabases({ nameOnly: false });
         const width = Math.max(0, ...databases.map((d) => d.name.length));
         output = databases
           .sort((x, y) => x.name.localeCompare(y.name))
@@ -384,16 +396,16 @@ export async function execute(session: Session, input: string): Promise<ExecResu
         break;
       }
       case "dbMethod":
-        output = await runDb(session, database, command.call);
+        output = await runDb(ctx, database, command.call);
         break;
       case "collection":
-        output = await runCollection(session, database, command.collection, command.call, command.chain);
+        output = await runCollection(ctx, database, command.collection, command.call, command.chain);
         break;
     }
 
-    return { ok: true, output: limitOutput(output), db: session.db };
+    return { ok: true, output: limitOutput(output), db: ctx.db };
   } catch (err) {
-    return { ok: false, output: describeError(err), db: session.db };
+    return { ok: false, output: describeError(err), db: ctx.db };
   }
 }
 

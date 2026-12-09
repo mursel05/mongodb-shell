@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
+import { dropClient } from "@/lib/clients";
 import { assertSameOrigin, clearSessionCookie, errorResponse, json, SESSION_COOKIE } from "@/lib/http";
-import { closeSession } from "@/lib/sessions";
+import { unseal } from "@/lib/session-cookie";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,8 +9,8 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   try {
     assertSameOrigin(req);
-    const id = req.cookies.get(SESSION_COOKIE)?.value;
-    if (id) await closeSession(id);
+    const state = unseal(req.cookies.get(SESSION_COOKIE)?.value);
+    if (state) await dropClient(state.uri);
     const res = json({ ok: true });
     clearSessionCookie(res);
     return res;

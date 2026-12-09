@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { SESSION_TTL_SECONDS } from "./session-cookie";
 
 export const SESSION_COOKIE = "msh_sid";
 const MAX_BODY_BYTES = 256 * 1024;
@@ -50,7 +51,7 @@ export function setSessionCookie(res: NextResponse, id: string): void {
     secure: process.env.NODE_ENV === "production",
     sameSite: "strict",
     path: "/api",
-    maxAge: 60 * 60 * 6,
+    maxAge: SESSION_TTL_SECONDS,
   });
 }
 

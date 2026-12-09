@@ -1,11 +1,13 @@
 import type { NextRequest } from "next/server";
-import { assertSameOrigin, errorResponse, HttpError, json, readJson, SESSION_COOKIE, setSessionCookie } from "@/lib/http";
+import { BlockedHostError, getClient } from "@/lib/clients";
+import { assertSameOrigin, errorResponse, HttpError, json, readJson, setSessionCookie } from "@/lib/http";
 import { clientIp, consume } from "@/lib/rate-limit";
-import { openSession, SessionError } from "@/lib/sessions";
-import { UriError } from "@/lib/uri";
+import { seal, SESSION_TTL_SECONDS } from "@/lib/session-cookie";
+import { sanitizeUri, UriError } from "@/lib/uri";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
   try {
@@ -16,16 +18,38 @@ export async function POST(req: NextRequest) {
     const body = await readJson<{ uri?: unknown }>(req);
     if (typeof body.uri !== "string") throw new HttpError(400, "Missing connection string");
 
+    let sanitized;
     try {
-      const session = await openSession(body.uri, ip, req.cookies.get(SESSION_COOKIE)?.value);
-      const res = json({ db: session.db, display: session.display, serverVersion: session.serverVersion });
-      setSessionCookie(res, session.id);
-      return res;
+      sanitized = sanitizeUri(body.uri);
     } catch (err) {
-      if (err instanceof UriError || err instanceof SessionError) throw new HttpError(400, err.message);
-      const message = err instanceof Error ? err.message : String(err);
-      throw new HttpError(502, `Could not connect: ${message}`);
+      if (err instanceof UriError) throw new HttpError(400, err.message);
+      throw err;
     }
+
+    let serverVersion = "unknown";
+    try {
+      const client = await getClient(sanitized.uri);
+      const info = await client.db("admin").command({ buildInfo: 1 }, { timeoutMS: 8_000 });
+      if (typeof info.version === "string") serverVersion = info.version;
+    } catch (err) {
+      if (err instanceof BlockedHostError) throw new HttpError(400, err.message);
+      throw new HttpError(502, `Could not connect: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    const res = json({ db: sanitized.defaultDb, display: sanitized.display, serverVersion });
+    setSessionCookie(
+      res,
+      seal({
+        v: 1,
+        uri: sanitized.uri,
+        db: sanitized.defaultDb,
+        display: sanitized.display,
+        serverVersion,
+        more: null,
+        exp: Date.now() + SESSION_TTL_SECONDS * 1000,
+      }),
+    );
+    return res;
   } catch (err) {
     return errorResponse(err);
   }

@@ -1,4 +1,4 @@
-import ConnectionString from "mongodb-connection-string-url";
+import { ConnectionString } from "mongodb-connection-string-url";
 import { isBlockedHostname } from "./net-guard";
 
 const MAX_URI_LENGTH = 2048;

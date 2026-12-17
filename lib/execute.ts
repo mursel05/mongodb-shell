@@ -36,7 +36,8 @@ Collection methods
   createIndex  createIndexes  getIndexes  dropIndex  dropIndexes  drop  stats  renameCollection
 
 Values support shell syntax: ObjectId(), ISODate(), NumberLong(), NumberDecimal(),
-UUID(), Timestamp(), /regex/i, unquoted keys. Arbitrary JavaScript is not executed.`;
+UUID(), Timestamp(), /regex/i, unquoted keys. Arbitrary JavaScript is not executed.
+Any database can be used. User, role and server administration is disabled.`;
 
 function isPlainObject(value: unknown): value is Document {
   return typeof value === "object" && value !== null && !Array.isArray(value) && !("_bsontype" in value) && !(value instanceof Date) && !(value instanceof RegExp);
@@ -317,6 +318,45 @@ async function runCollection(ctx: ShellContext, database: Db, name: string, call
   }
 }
 
+const BLOCKED_COMMANDS = new Set(
+  [
+    "createUser",
+    "updateUser",
+    "dropUser",
+    "dropAllUsersFromDatabase",
+    "grantRolesToUser",
+    "revokeRolesFromUser",
+    "createRole",
+    "updateRole",
+    "dropRole",
+    "dropAllRolesFromDatabase",
+    "grantRolesToRole",
+    "revokeRolesFromRole",
+    "grantPrivilegesToRole",
+    "revokePrivilegesFromRole",
+    "shutdown",
+    "replSetReconfig",
+    "replSetStepDown",
+    "replSetFreeze",
+    "replSetInitiate",
+    "setParameter",
+    "setFeatureCompatibilityVersion",
+    "fsync",
+    "fsyncUnlock",
+    "logRotate",
+  ].map((c) => c.toLowerCase()),
+);
+
+function guardedCommand(arg: unknown): Document {
+  const command = typeof arg === "string" ? { [arg]: 1 } : requiredDoc(arg, "command");
+  const name = Object.keys(command)[0];
+  if (!name) throw new UsageError("command must have at least one field, e.g. { ping: 1 }");
+  if (BLOCKED_COMMANDS.has(name.toLowerCase())) {
+    throw new UsageError(`"${name}" is disabled here: user, role and server administration can't be changed from this shell`);
+  }
+  return command;
+}
+
 async function runDb(ctx: ShellContext, database: Db, call: Call): Promise<string> {
   const a = call.args;
   switch (call.method) {
@@ -339,9 +379,9 @@ async function runDb(ctx: ShellContext, database: Db, call: Call): Promise<strin
     case "dropDatabase":
       return formatValue({ ok: (await database.dropDatabase()) ? 1 : 0, dropped: database.databaseName });
     case "runCommand":
-      return formatValue(await database.command(typeof a[0] === "string" ? { [a[0]]: 1 } : requiredDoc(a[0], "command"), { timeoutMS: MAX_TIME_MS }));
+      return formatValue(await database.command(guardedCommand(a[0]), { timeoutMS: MAX_TIME_MS }));
     case "adminCommand":
-      return formatValue(await ctx.client.db("admin").command(typeof a[0] === "string" ? { [a[0]]: 1 } : requiredDoc(a[0], "command"), { timeoutMS: MAX_TIME_MS }));
+      return formatValue(await ctx.client.db("admin").command(guardedCommand(a[0]), { timeoutMS: MAX_TIME_MS }));
     case "serverStatus":
       return formatValue(await ctx.client.db("admin").command({ serverStatus: 1 }, { timeoutMS: MAX_TIME_MS }));
     default:
